@@ -274,13 +274,17 @@ HTML_PAGE = """<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>ThinkPad Remote</title>
   <style>
-    body {
+    html, body {
       background: #111;
       color: #fff;
       font-family: Helvetica, Arial, sans-serif;
       margin: 0;
-      padding: 10px;
+      padding: 8px;
       text-align: center;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
+      height: 100%;
     }
     h2 {
       font-size: 15px;
@@ -330,15 +334,56 @@ HTML_PAGE = """<!DOCTYPE html>
       color: #4cd964;
       min-height: 16px;
     }
+    input[type="text"] {
+      touch-action: manipulation;
+    }
+    .mon-box {
+      touch-action: pan-y;
+      overflow-y: auto;
+      max-height: 220px;
+    }
     .pad {
       background: #1a1a1d;
       border: 1px solid #3c3c44;
       border-radius: 10px;
-      height: 310px;
-      line-height: 310px;
+      height: 250px;
+      line-height: 250px;
       color: #888;
       font-size: 14px;
       margin-bottom: 6px;
+    }
+    @media (orientation: landscape) {
+      h2 {
+        font-size: 13px;
+        margin: 0 0 4px;
+      }
+      button {
+        height: 40px;
+        font-size: 13px;
+      }
+      .mouse-actions button,
+      .footer-bar button {
+        height: 36px;
+        font-size: 13px;
+      }
+      .pad {
+        height: 110px;
+        line-height: 110px;
+        margin-bottom: 4px;
+      }
+      .grid {
+        border-spacing: 4px;
+      }
+      #status {
+        margin: 2px 0 0;
+        font-size: 11px;
+      }
+      .mon-box {
+        max-height: 145px;
+        padding: 5px 8px;
+        font-size: 12px;
+        margin-bottom: 4px;
+      }
     }
     .kbd-box {
       margin: 8px 0 10px;
@@ -434,6 +479,10 @@ HTML_PAGE = """<!DOCTYPE html>
       <tr>
         <td><button onclick="sendCmd('mouse_left')">Clic Gauche</button></td>
         <td><button onclick="sendCmd('mouse_right')">Clic Droit</button></td>
+      </tr>
+      <tr>
+        <td><button class="nav-btn" onclick="sendWheel(3)">Monter</button></td>
+        <td><button class="nav-btn" onclick="sendWheel(-3)">Descendre</button></td>
       </tr>
     </table>
     <div class="footer-bar">
@@ -540,6 +589,14 @@ HTML_PAGE = """<!DOCTYPE html>
       xhr.send(null);
     }
 
+    function sendWheel(delta) {
+      if (!delta) { return; }
+      var xhr = new XMLHttpRequest();
+      var url = '/wheel?delta=' + delta + '&t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.send(null);
+    }
+
     function sendText() {
       var inp = document.getElementById('kbd-input');
       var txt = inp.value;
@@ -636,6 +693,7 @@ HTML_PAGE = """<!DOCTYPE html>
       }, false);
 
       pad.addEventListener('touchmove', function (e) {
+        if (e.preventDefault) { e.preventDefault(); }
         if (e.touches && e.touches.length > 0 && lastX !== null && lastY !== null) {
           var curX = e.touches[0].clientX;
           var curY = e.touches[0].clientY;
@@ -759,6 +817,19 @@ def mouse():
     except ValueError:
         return jsonify({"ok": False, "error": "invalid_coords"}), 400
     return run_tool(["ydotool", "mousemove", "--", str(dx), str(dy)])
+
+
+@app.route("/wheel")
+def wheel():
+    if not shutil.which("ydotool"):
+        return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
+    try:
+        delta = int(request.args.get("delta", "0"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "invalid_wheel"}), 400
+    if delta == 0:
+        return jsonify({"ok": True})
+    return run_tool(["ydotool", "mousemove", "--wheel", "--", "0", str(delta)])
 
 
 @app.route("/type")
