@@ -1,0 +1,804 @@
+code_v4 = r'''import os
+import shutil
+import socket
+import subprocess
+import time
+from flask import Flask, jsonify, request
+
+app = Flask(__name__)
+
+# Correspondance : ce que l'utilisateur tape sur un clavier AZERTY
+# vs la frappe QWERTY qu'il faut envoyer a ydotool pour obtenir le bon caractere.
+AZERTY_TO_QWERTY = {
+    "a": "q",
+    "z": "w",
+    "e": "e",
+    "r": "r",
+    "t": "t",
+    "y": "y",
+    "u": "u",
+    "i": "i",
+    "o": "o",
+    "p": "p",
+    "q": "a",
+    "s": "s",
+    "d": "d",
+    "f": "f",
+    "g": "g",
+    "h": "h",
+    "j": "j",
+    "k": "k",
+    "l": "l",
+    "m": ";",
+    "w": "z",
+    "x": "x",
+    "c": "c",
+    "v": "v",
+    "b": "b",
+    "n": "n",
+    "A": "Q",
+    "Z": "W",
+    "E": "E",
+    "R": "R",
+    "T": "T",
+    "Y": "Y",
+    "U": "U",
+    "I": "I",
+    "O": "O",
+    "P": "P",
+    "Q": "A",
+    "S": "S",
+    "D": "D",
+    "F": "F",
+    "G": "G",
+    "H": "H",
+    "J": "J",
+    "K": "K",
+    "L": "L",
+    "M": ":",
+    "W": "Z",
+    "X": "X",
+    "C": "C",
+    "V": "V",
+    "B": "B",
+    "N": "N",
+    "&": "1",
+    "é": "2",
+    '"': "3",
+    "'": "4",
+    "(": "5",
+    "-": "6",
+    "è": "7",
+    "_": "8",
+    "ç": "9",
+    "à": "0",
+    ")": "-",
+    "=": "=",
+    ",": "m",
+    ";": ",",
+    ":": ".",
+    "!": "/",
+    "?": "M",
+    ".": ">",
+    "/": "!",
+    " ": " ",
+}
+
+
+def convert_azerty_to_qwerty_keys(text):
+    out = []
+    for ch in text:
+        out.append(AZERTY_TO_QWERTY.get(ch, ch))
+    return "".join(out)
+
+
+# --- Monitoring systeme ---
+
+_prev_cpu_totals = None
+_prev_cpu_idles = None
+
+
+def read_cpu_usage():
+    global _prev_cpu_totals, _prev_cpu_idles
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            line = f.readline()
+        parts = line.split()
+        if len(parts) < 5 or parts[0] != "cpu":
+            return None
+        vals = [int(x) for x in parts[1:]]
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        total = sum(vals)
+        if _prev_cpu_totals is None or _prev_cpu_idles is None:
+            _prev_cpu_totals = total
+            _prev_cpu_idles = idle
+            time.sleep(0.08)
+            with open("/proc/stat", "r", encoding="utf-8") as f:
+                line2 = f.readline()
+            vals2 = [int(x) for x in line2.split()[1:]]
+            idle = vals2[3] + (vals2[4] if len(vals2) > 4 else 0)
+            total = sum(vals2)
+        diff_total = total - _prev_cpu_totals
+        diff_idle = idle - _prev_cpu_idles
+        _prev_cpu_totals = total
+        _prev_cpu_idles = idle
+        if diff_total <= 0:
+            return 0.0
+        usage = (1.0 - (diff_idle / diff_total)) * 100.0
+        return round(max(0.0, min(100.0, usage)), 1)
+    except Exception:
+        return None
+
+
+def read_ram_info():
+    try:
+        mem = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    num = "".join(ch for ch in v if ch.isdigit())
+                    if num:
+                        mem[k.strip()] = int(num)
+        total_kb = mem.get("MemTotal", 0)
+        avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
+        if total_kb <= 0:
+            return None
+        used_kb = max(0, total_kb - avail_kb)
+        pct = round((used_kb / total_kb) * 100.0, 1)
+        used_gb = round(used_kb / (1024 * 1024), 1)
+        total_gb = round(total_kb / (1024 * 1024), 1)
+        return {"percent": pct, "used_gb": used_gb, "total_gb": total_gb}
+    except Exception:
+        return None
+
+
+def read_disk_info():
+    try:
+        st = os.statvfs("/")
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        used = max(0, total - free)
+        pct = round((used / total) * 100.0, 1) if total > 0 else 0.0
+        return {
+            "percent": pct,
+            "used_gb": round(used / (1024 ** 3), 1),
+            "total_gb": round(total / (1024 ** 3), 1),
+        }
+    except Exception:
+        return None
+
+
+def read_temperatures():
+    temps = []
+    base = "/sys/class/thermal"
+    try:
+        if os.path.isdir(base):
+            for entry in sorted(os.listdir(base)):
+                if not entry.startswith("thermal_zone"):
+                    continue
+                zdir = os.path.join(base, entry)
+                tpath = os.path.join(zdir, "temp")
+                type_path = os.path.join(zdir, "type")
+                if not os.path.isfile(tpath):
+                    continue
+                with open(tpath, "r", encoding="utf-8") as tf:
+                    raw = tf.read().strip()
+                if not raw:
+                    continue
+                val = int(raw)
+                deg = round(val / 1000.0, 1) if abs(val) > 200 else round(float(val), 1)
+                label = entry
+                if os.path.isfile(type_path):
+                    with open(type_path, "r", encoding="utf-8") as lp:
+                        lbl = lp.read().strip()
+                        if lbl:
+                            label = lbl
+                temps.append({"label": label, "temp_c": deg})
+    except Exception:
+        pass
+    return temps
+
+
+def read_load_and_uptime():
+    load_str = None
+    uptime_str = None
+    try:
+        l1, l5, l15 = os.getloadavg()
+        load_str = f"{l1:.2f} / {l5:.2f} / {l15:.2f}"
+    except Exception:
+        pass
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            secs = float(f.read().split()[0])
+        days = int(secs // 86400)
+        hours = int((secs % 86400) // 3600)
+        mins = int((secs % 3600) // 60)
+        if days > 0:
+            uptime_str = f"{days}j {hours}h {mins}m"
+        else:
+            uptime_str = f"{hours}h {mins}m"
+    except Exception:
+        pass
+    return load_str, uptime_str
+
+
+def read_battery_info():
+    base = "/sys/class/power_supply"
+    try:
+        if not os.path.isdir(base):
+            return None
+        for entry in sorted(os.listdir(base)):
+            pdir = os.path.join(base, entry)
+            tpath = os.path.join(pdir, "type")
+            if os.path.isfile(tpath):
+                with open(tpath, "r", encoding="utf-8") as tf:
+                    ptype = tf.read().strip()
+            else:
+                ptype = ""
+            if ptype == "Battery" or entry.upper().startswith("BAT"):
+                cap = None
+                status = None
+                cpath = os.path.join(pdir, "capacity")
+                spath = os.path.join(pdir, "status")
+                if os.path.isfile(cpath):
+                    with open(cpath, "r", encoding="utf-8") as cf:
+                        cap = cf.read().strip()
+                if os.path.isfile(spath):
+                    with open(spath, "r", encoding="utf-8") as sf:
+                        status = sf.read().strip()
+                if cap is not None:
+                    return {"percent": f"{cap}%", "status": status or ""}
+    except Exception:
+        pass
+    return None
+
+
+def collect_system_metrics():
+    load_str, uptime_str = read_load_and_uptime()
+    return {
+        "hostname": socket.gethostname(),
+        "cpu_percent": read_cpu_usage(),
+        "ram": read_ram_info(),
+        "disk": read_disk_info(),
+        "temperatures": read_temperatures(),
+        "load": load_str,
+        "uptime": uptime_str,
+        "battery": read_battery_info(),
+    }
+
+
+HTML_PAGE = """<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ThinkPad Remote</title>
+  <style>
+    body {
+      background: #111;
+      color: #fff;
+      font-family: Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 10px;
+      text-align: center;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 2px 0 8px;
+      color: #aaa;
+    }
+    .view {
+      display: none;
+    }
+    .view.active {
+      display: block;
+    }
+    .grid {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 6px;
+    }
+    button {
+      width: 100%;
+      height: 54px;
+      font-size: 14px;
+      font-weight: bold;
+      color: #fff;
+      background: #2b2b2b;
+      border: 1px solid #444;
+      border-radius: 8px;
+      -webkit-appearance: none;
+    }
+    button:active {
+      background: #0a84ff;
+    }
+    .danger {
+      background: #5a1d1d;
+      border-color: #833;
+    }
+    .nav-btn {
+      background: #1f2d3d;
+      border-color: #355273;
+    }
+    .icon {
+      font-size: 17px;
+      margin-right: 4px;
+    }
+    #status {
+      margin: 6px 0 6px;
+      font-size: 12px;
+      color: #4cd964;
+      min-height: 16px;
+    }
+    .pad {
+      background: #1a1a1d;
+      border: 1px solid #3c3c44;
+      border-radius: 10px;
+      height: 310px;
+      line-height: 310px;
+      color: #888;
+      font-size: 14px;
+      margin-bottom: 6px;
+    }
+    .kbd-box {
+      margin: 8px 0 10px;
+    }
+    input[type="text"] {
+      width: 68%;
+      height: 42px;
+      font-size: 15px;
+      padding: 0 8px;
+      border-radius: 8px;
+      border: 1px solid #444;
+      background: #1c1c1e;
+      color: #fff;
+    }
+    .btn-send {
+      width: 27%;
+      height: 44px;
+      font-size: 14px;
+      vertical-align: middle;
+    }
+    .footer-bar {
+      margin-top: 4px;
+    }
+    .footer-bar table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 6px;
+    }
+    .footer-bar button {
+      height: 44px;
+      font-size: 14px;
+    }
+    .mouse-actions button {
+      height: 44px;
+      font-size: 14px;
+    }
+    .mon-box {
+      background: #18181b;
+      border: 1px solid #333;
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: left;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+    .mon-row {
+      padding: 5px 0;
+      border-bottom: 1px solid #26262a;
+    }
+    .mon-row:last-child {
+      border-bottom: none;
+    }
+    .mon-label {
+      color: #9aa0a6;
+      display: inline-block;
+      min-width: 105px;
+    }
+    .mon-val {
+      color: #fff;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+  <div id="view-main" class="view active">
+    <h2>ThinkPad Ubuntu</h2>
+    <table class="grid">
+      <tr>
+        <td><button onclick="sendCmd('vol_down')">Vol -</button></td>
+        <td><button onclick="sendCmd('mute')">Muet</button></td>
+        <td><button onclick="sendCmd('vol_up')">Vol +</button></td>
+      </tr>
+      <tr>
+        <td><button onclick="sendCmd('prev')">Precedent</button></td>
+        <td><button onclick="sendCmd('play_pause')">Play / Pause</button></td>
+        <td><button onclick="sendCmd('next')">Suivant</button></td>
+      </tr>
+      <tr>
+        <td><button class="nav-btn" onclick="showView('mouse')"><span class="icon">&#128433;</span>Souris</button></td>
+        <td><button class="nav-btn" onclick="showView('kbd')"><span class="icon">&#9000;</span>Clavier</button></td>
+        <td><button class="nav-btn" onclick="showView('monitoring')">Monitoring</button></td>
+      </tr>
+      <tr>
+        <td colspan="3"><button class="danger" onclick="sendCmd('lock')">Lock</button></td>
+      </tr>
+    </table>
+  </div>
+
+  <div id="view-mouse" class="view">
+    <h2>Souris</h2>
+    <div id="pad" class="pad">Glisser = bouger | Tap = clic gauche</div>
+    <table class="grid mouse-actions">
+      <tr>
+        <td><button onclick="sendCmd('mouse_left')">Clic Gauche</button></td>
+        <td><button onclick="sendCmd('mouse_right')">Clic Droit</button></td>
+      </tr>
+    </table>
+    <div class="footer-bar">
+      <table>
+        <tr>
+          <td><button class="nav-btn" onclick="showView('kbd')"><span class="icon">&#9000;</span>Clavier</button></td>
+          <td><button onclick="showView('main')">Accueil</button></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+
+  <div id="view-kbd" class="view">
+    <h2>Clavier (AZERTY)</h2>
+    <div class="kbd-box">
+      <input type="text" id="kbd-input" placeholder="Texte a envoyer...">
+      <button class="btn-send" onclick="sendText()">Envoyer</button>
+    </div>
+    <table class="grid">
+      <tr>
+        <td><button onclick="sendKey('space')">Espace</button></td>
+        <td><button onclick="sendKey('backspace')">Retour</button></td>
+        <td><button onclick="sendKey('enter')">Entree</button></td>
+      </tr>
+    </table>
+    <div class="footer-bar">
+      <table>
+        <tr>
+          <td><button class="nav-btn" onclick="showView('mouse')"><span class="icon">&#128433;</span>Souris</button></td>
+          <td><button onclick="showView('main')">Accueil</button></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+
+  <div id="view-monitoring" class="view">
+    <h2>Monitoring</h2>
+    <div id="mon-content" class="mon-box">
+      <div class="mon-row"><span class="mon-label">Chargement...</span></div>
+    </div>
+    <div class="footer-bar">
+      <table>
+        <tr>
+          <td><button class="nav-btn" onclick="refreshMonitoring()">Rafraichir</button></td>
+          <td><button onclick="showView('main')">Accueil</button></td>
+        </tr>
+      </table>
+    </div>
+  </div>
+
+  <div id="status">Pret</div>
+
+  <script type="text/javascript">
+    var monTimer = null;
+
+    function stopMonTimer() {
+      if (monTimer !== null) {
+        clearInterval(monTimer);
+        monTimer = null;
+      }
+    }
+
+    function showView(name) {
+      var views = ['main', 'mouse', 'kbd', 'monitoring'];
+      for (var i = 0; i < views.length; i++) {
+        var el = document.getElementById('view-' + views[i]);
+        if (views[i] === name) {
+          el.className = 'view active';
+        } else {
+          el.className = 'view';
+        }
+      }
+      stopMonTimer();
+      if (name === 'monitoring') {
+        refreshMonitoring();
+        monTimer = setInterval(refreshMonitoring, 3000);
+      }
+      document.getElementById('status').innerHTML = 'Vue : ' + name;
+    }
+
+    function sendCmd(action) {
+      var statusEl = document.getElementById('status');
+      statusEl.innerHTML = 'Envoi : ' + action + '...';
+      var xhr = new XMLHttpRequest();
+      var url = '/cmd?action=' + encodeURIComponent(action) + '&t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState === 4) {
+          if (xhr.status === 200) {
+            statusEl.innerHTML = 'OK : ' + action;
+          } else {
+            statusEl.innerHTML = 'Erreur HTTP ' + xhr.status;
+          }
+        }
+      };
+      xhr.send(null);
+    }
+
+    function sendMove(dx, dy) {
+      if (dx === 0 && dy === 0) { return; }
+      var xhr = new XMLHttpRequest();
+      var url = '/mouse?dx=' + dx + '&dy=' + dy + '&t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.send(null);
+    }
+
+    function sendText() {
+      var inp = document.getElementById('kbd-input');
+      var txt = inp.value;
+      if (!txt) { return; }
+      var xhr = new XMLHttpRequest();
+      var url = '/type?text=' + encodeURIComponent(txt) + '&t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState === 4) {
+          if (xhr.status === 200) {
+            inp.value = '';
+            document.getElementById('status').innerHTML = 'Texte envoye';
+          } else {
+            document.getElementById('status').innerHTML = 'Erreur HTTP ' + xhr.status;
+          }
+        }
+      };
+      xhr.send(null);
+    }
+
+    function sendKey(keyName) {
+      var xhr = new XMLHttpRequest();
+      var url = '/key?k=' + encodeURIComponent(keyName) + '&t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState === 4) {
+          if (xhr.status === 200) {
+            document.getElementById('status').innerHTML = 'Touche : ' + keyName;
+          } else {
+            document.getElementById('status').innerHTML = 'Erreur HTTP ' + xhr.status;
+          }
+        }
+      };
+      xhr.send(null);
+    }
+
+    function refreshMonitoring() {
+      var box = document.getElementById('mon-content');
+      if (!box) { return; }
+      var xhr = new XMLHttpRequest();
+      var url = '/stats?t=' + new Date().getTime();
+      xhr.open('GET', url, true);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState === 4 && xhr.status === 200) {
+          try {
+            var data = JSON.parse(xhr.responseText);
+            var html = '';
+            html += '<div class="mon-row"><span class="mon-label">Hote</span><span class="mon-val">' + (data.hostname || '-') + '</span></div>';
+            html += '<div class="mon-row"><span class="mon-label">CPU</span><span class="mon-val">' + (data.cpu_percent !== null && data.cpu_percent !== undefined ? data.cpu_percent + ' %' : 'N/A') + '</span></div>';
+            if (data.ram) {
+              html += '<div class="mon-row"><span class="mon-label">RAM</span><span class="mon-val">' + data.ram.percent + '% (' + data.ram.used_gb + ' / ' + data.ram.total_gb + ' Go)</span></div>';
+            }
+            if (data.disk) {
+              html += '<div class="mon-row"><span class="mon-label">Disque (/)</span><span class="mon-val">' + data.disk.percent + '% (' + data.disk.used_gb + ' / ' + data.disk.total_gb + ' Go)</span></div>';
+            }
+            if (data.load) {
+              html += '<div class="mon-row"><span class="mon-label">Charge</span><span class="mon-val">' + data.load + '</span></div>';
+            }
+            if (data.uptime) {
+              html += '<div class="mon-row"><span class="mon-label">Uptime</span><span class="mon-val">' + data.uptime + '</span></div>';
+            }
+            if (data.battery) {
+              html += '<div class="mon-row"><span class="mon-label">Batterie</span><span class="mon-val">' + data.battery.percent + (data.battery.status ? ' (' + data.battery.status + ')' : '') + '</span></div>';
+            }
+            if (data.temperatures && data.temperatures.length > 0) {
+              var tParts = [];
+              for (var i = 0; i < data.temperatures.length && i < 4; i++) {
+                var item = data.temperatures[i];
+                tParts.push(item.label + ': ' + item.temp_c + ' C');
+              }
+              html += '<div class="mon-row"><span class="mon-label">Temperatures</span><span class="mon-val">' + tParts.join(' | ') + '</span></div>';
+            }
+            box.innerHTML = html;
+          } catch (e) {
+            box.innerHTML = '<div class="mon-row">Erreur lecture stats</div>';
+          }
+        }
+      };
+      xhr.send(null);
+    }
+
+    (function initPad() {
+      var pad = document.getElementById('pad');
+      var lastX = null;
+      var lastY = null;
+      var moved = false;
+
+      pad.addEventListener('touchstart', function (e) {
+        if (e.touches && e.touches.length > 0) {
+          lastX = e.touches[0].clientX;
+          lastY = e.touches[0].clientY;
+          moved = false;
+        }
+      }, false);
+
+      pad.addEventListener('touchmove', function (e) {
+        if (e.touches && e.touches.length > 0 && lastX !== null && lastY !== null) {
+          var curX = e.touches[0].clientX;
+          var curY = e.touches[0].clientY;
+          var dx = Math.round((curX - lastX) * 2);
+          var dy = Math.round((curY - lastY) * 2);
+          lastX = curX;
+          lastY = curY;
+          if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+            moved = true;
+            sendMove(dx, dy);
+          }
+        }
+      }, false);
+
+      pad.addEventListener('touchend', function () {
+        if (!moved) {
+          sendCmd('mouse_left');
+        }
+        lastX = null;
+        lastY = null;
+      }, false);
+    })();
+  </script>
+</body>
+</html>
+"""
+
+COMMANDS = {
+    "vol_up": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"],
+    "vol_down": ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"],
+    "mute": ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"],
+    "play_pause": ["playerctl", "play-pause"],
+    "next": ["playerctl", "next"],
+    "prev": ["playerctl", "previous"],
+    "lock": ["loginctl", "lock-session"],
+    "mouse_left": ["ydotool", "click", "0xC0"],
+    "mouse_right": ["ydotool", "click", "0xC1"],
+}
+
+
+def get_session_env():
+    env = os.environ.copy()
+    uid = os.getuid()
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    env["XDG_RUNTIME_DIR"] = runtime_dir
+    if "YDOTOOL_SOCKET" not in env:
+        env["YDOTOOL_SOCKET"] = f"{runtime_dir}/.ydotool_socket"
+    return env
+
+
+def get_local_ip():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def run_tool(args):
+    env = get_session_env()
+    try:
+        res = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        if res.returncode != 0:
+            err_msg = res.stderr.strip() or res.stdout.strip() or f"exit_code_{res.returncode}"
+            print(f"[ERR] {' '.join(args)} -> {err_msg}")
+            return jsonify({"ok": False, "error": err_msg}), 500
+        return jsonify({"ok": True})
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"{args[0]}_not_found"}), 500
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/")
+def index():
+    return HTML_PAGE
+
+
+@app.route("/cmd")
+def cmd():
+    action = request.args.get("action", "")
+    command = COMMANDS.get(action)
+    if command is None:
+        return jsonify({"ok": False, "error": "unknown_action"}), 400
+
+    env = get_session_env()
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        if result.returncode != 0:
+            err_msg = result.stderr.strip() or f"exit_code_{result.returncode}"
+            return jsonify({"ok": False, "error": err_msg}), 500
+        return jsonify({"ok": True, "action": action})
+    except FileNotFoundError:
+        return jsonify({"ok": False, "error": f"{command[0]}_not_found"}), 500
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/mouse")
+def mouse():
+    if not shutil.which("ydotool"):
+        return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
+    try:
+        dx = int(request.args.get("dx", "0"))
+        dy = int(request.args.get("dy", "0"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "invalid_coords"}), 400
+    return run_tool(["ydotool", "mousemove", "--", str(dx), str(dy)])
+
+
+@app.route("/type")
+def type_text():
+    if not shutil.which("ydotool"):
+        return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
+    text = request.args.get("text", "")
+    if not text:
+        return jsonify({"ok": True})
+    mapped_text = convert_azerty_to_qwerty_keys(text)
+    return run_tool(["ydotool", "type", mapped_text])
+
+
+@app.route("/key")
+def key_press():
+    if not shutil.which("ydotool"):
+        return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
+    k = request.args.get("k", "")
+    # Codes Linux evdev : Entree=28, Retour arriere=14, Espace=57
+    key_codes = {"enter": "28", "backspace": "14", "space": "57"}
+    code = key_codes.get(k)
+    if not code:
+        return jsonify({"ok": False, "error": "unknown_key"}), 400
+    return run_tool(["ydotool", "key", f"{code}:1", f"{code}:0"])
+
+
+@app.route("/stats")
+def stats():
+    return jsonify(collect_system_metrics())
+
+
+if __name__ == "__main__":
+    local_ip = get_local_ip()
+    port = 8085
+    print(f"Interface iPod : http://{local_ip}:{port}")
+    app.run(host="0.0.0.0", port=port)
+'''
+
+import ast
+ast.parse(code_v4)
+with open("controleur_android_2_3.py", "w", encoding="utf-8") as f:
+    f.write(code_v4)
+print("Saved controleur_android_2_3.py successfully.")
