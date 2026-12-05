@@ -1,4 +1,4 @@
-code_v4 = r'''import os
+import os
 import shutil
 import socket
 import subprocess
@@ -795,10 +795,3 @@ if __name__ == "__main__":
     port = 8085
     print(f"Interface iPod : http://{local_ip}:{port}")
     app.run(host="0.0.0.0", port=port)
-'''
-
-import ast
-ast.parse(code_v4)
-with open("controleur_android_2_3.py", "w", encoding="utf-8") as f:
-    f.write(code_v4)
-print("Saved controleur_android_2_3.py successfully.")
