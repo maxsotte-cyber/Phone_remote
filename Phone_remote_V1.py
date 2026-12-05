@@ -9,6 +9,9 @@ app = Flask(__name__)
 
 MOD_SHIFT = 42
 MOD_ALTGR = 100
+MOD_CTRL_L = 29
+MOD_ALT_L = 56
+MOD_SHIFT_L = 42
 
 # Format : caractere_azerty -> (keycode_evdev, [modificateurs])
 AZERTY_KEYMAP = {
@@ -172,6 +175,70 @@ def build_ydotool_key_args(text):
             kc, mods = AZERTY_KEYMAP[ch]
             _emit_key_tap(tokens, kc, mods)
     return tokens
+
+
+MOD_CTRL_L = 29
+MOD_ALT_L = 56
+MOD_SHIFT_L = 42
+
+EXTENDED_KEY_CODES = {
+    # Navigation & edition
+    "enter": 28,
+    "backspace": 14,
+    "space": 57,
+    "esc": 1,
+    "tab": 15,
+    "delete": 111,
+    "home": 102,
+    "end": 107,
+    "page_up": 104,
+    "page_down": 109,
+    # Fleches directionnelles
+    "up": 103,
+    "down": 108,
+    "left": 105,
+    "right": 106,
+    # Touches de fonction F1 - F12
+    "f1": 59,
+    "f2": 60,
+    "f3": 61,
+    "f4": 62,
+    "f5": 63,
+    "f6": 64,
+    "f7": 65,
+    "f8": 66,
+    "f9": 67,
+    "f10": 68,
+    "f11": 87,
+    "f12": 88,
+}
+
+COMBO_PRESETS = {
+    "ctrl_c": ([MOD_CTRL_L], 46),       # Ctrl + C
+    "ctrl_v": ([MOD_CTRL_L], 47),       # Ctrl + V
+    "ctrl_x": ([MOD_CTRL_L], 45),       # Ctrl + X
+    "ctrl_z": ([MOD_CTRL_L], 44),       # Ctrl + Z
+    "ctrl_a": ([MOD_CTRL_L], 30),       # Ctrl + A
+    "ctrl_t": ([MOD_CTRL_L], 20),       # Ctrl + T
+    "ctrl_w": ([MOD_CTRL_L], 17),       # Ctrl + W
+    "alt_tab": ([MOD_ALT_L], 15),       # Alt + Tab
+    "alt_f4": ([MOD_ALT_L], 62),        # Alt + F4
+}
+
+
+def send_single_key_code(code):
+    return run_tool(["ydotool", "key", f"{code}:1", f"{code}:0"])
+
+
+def send_combo_keys(mods, code):
+    tokens = []
+    for m in mods:
+        tokens.append(f"{m}:1")
+    tokens.append(f"{code}:1")
+    tokens.append(f"{code}:0")
+    for m in reversed(mods):
+        tokens.append(f"{m}:0")
+    return run_tool(["ydotool", "key"] + tokens)
 
 
 def send_azerty_text(text):
@@ -434,6 +501,38 @@ HTML_PAGE = """<!DOCTYPE html>
     input[type="text"] {
       touch-action: manipulation;
     }
+    #view-kbd {
+      touch-action: pan-y;
+      overflow-y: auto;
+      max-height: 86vh;
+    }
+    .acc-wrap {
+      margin: 6px 0 6px;
+      text-align: left;
+    }
+    .acc-toggle {
+      height: 40px;
+      font-size: 13px;
+      background: #23272e;
+      border-color: #3d4452;
+      text-align: left;
+      padding: 0 10px;
+    }
+    .acc-panel {
+      display: none;
+      margin-top: 4px;
+      padding: 4px;
+      background: #17171a;
+      border: 1px solid #2e2e36;
+      border-radius: 8px;
+    }
+    .acc-panel.open {
+      display: block;
+    }
+    .acc-panel button {
+      height: 38px;
+      font-size: 13px;
+    }
     .mon-box {
       touch-action: pan-y;
       overflow-y: auto;
@@ -605,6 +704,68 @@ HTML_PAGE = """<!DOCTYPE html>
         <td><button onclick="sendKey('enter')">Entree</button></td>
       </tr>
     </table>
+    <div class="acc-wrap">
+      <button type="button" id="acc-shortcuts-btn" class="acc-toggle" onclick="toggleAccordion('acc-shortcuts-panel', 'acc-shortcuts-btn')">&#9654; Raccourcis et combinaisons</button>
+      <div id="acc-shortcuts-panel" class="acc-panel">
+        <table class="grid">
+          <tr>
+            <td><button onclick="sendKey('esc')">Esc</button></td>
+            <td><button onclick="sendKey('tab')">Tab</button></td>
+            <td><button onclick="sendKey('delete')">Suppr</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('left')">&#8592;</button></td>
+            <td><button onclick="sendKey('up')">&#8593;</button></td>
+            <td><button onclick="sendKey('down')">&#8595;</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('right')">&#8594;</button></td>
+            <td><button onclick="sendKey('home')">Debut</button></td>
+            <td><button onclick="sendKey('end')">Fin</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('page_up')">PgUp</button></td>
+            <td><button onclick="sendKey('page_down')">PgDn</button></td>
+            <td><button class="nav-btn" onclick="sendKey('alt_tab')">Alt+Tab</button></td>
+          </tr>
+          <tr>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_a')">Ctrl+A</button></td>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_c')">Ctrl+C</button></td>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_v')">Ctrl+V</button></td>
+          </tr>
+          <tr>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_x')">Ctrl+X</button></td>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_z')">Ctrl+Z</button></td>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_t')">Ctrl+T</button></td>
+          </tr>
+          <tr>
+            <td><button class="nav-btn" onclick="sendKey('ctrl_w')">Ctrl+W</button></td>
+            <td><button class="nav-btn" onclick="sendKey('alt_f4')">Alt+F4</button></td>
+            <td><button onclick="sendKey('f1')">F1</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('f2')">F2</button></td>
+            <td><button onclick="sendKey('f3')">F3</button></td>
+            <td><button onclick="sendKey('f4')">F4</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('f5')">F5</button></td>
+            <td><button onclick="sendKey('f6')">F6</button></td>
+            <td><button onclick="sendKey('f7')">F7</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('f8')">F8</button></td>
+            <td><button onclick="sendKey('f9')">F9</button></td>
+            <td><button onclick="sendKey('f10')">F10</button></td>
+          </tr>
+          <tr>
+            <td><button onclick="sendKey('f11')">F11</button></td>
+            <td><button onclick="sendKey('f12')">F12</button></td>
+            <td></td>
+          </tr>
+        </table>
+      </div>
+    </div>
     <div class="footer-bar">
       <table>
         <tr>
@@ -634,6 +795,20 @@ HTML_PAGE = """<!DOCTYPE html>
 
   <script type="text/javascript">
     var monTimer = null;
+
+    function toggleAccordion(panelId, btnId) {
+      var panel = document.getElementById(panelId);
+      var btn = document.getElementById(btnId);
+      if (!panel) { return; }
+      var isOpen = panel.className.indexOf('open') !== -1;
+      if (isOpen) {
+        panel.className = 'acc-panel';
+        if (btn) { btn.innerHTML = '&#9654; Raccourcis et combinaisons'; }
+      } else {
+        panel.className = 'acc-panel open';
+        if (btn) { btn.innerHTML = '&#9660; Raccourcis et combinaisons'; }
+      }
+    }
 
     function stopMonTimer() {
       if (monTimer !== null) {
@@ -942,12 +1117,14 @@ def key_press():
     if not shutil.which("ydotool"):
         return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
     k = request.args.get("k", "")
-    # Codes Linux evdev : Entree=28, Retour arriere=14, Espace=57
-    key_codes = {"enter": "28", "backspace": "14", "space": "57"}
-    code = key_codes.get(k)
-    if not code:
-        return jsonify({"ok": False, "error": "unknown_key"}), 400
-    return run_tool(["ydotool", "key", f"{code}:1", f"{code}:0"])
+    code = EXTENDED_KEY_CODES.get(k)
+    if code is not None:
+        return send_single_key_code(code)
+    combo = COMBO_PRESETS.get(k)
+    if combo is not None:
+        mods, target_code = combo
+        return send_combo_keys(mods, target_code)
+    return jsonify({"ok": False, "error": "unknown_key"}), 400
 
 
 @app.route("/stats")
