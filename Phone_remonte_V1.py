@@ -7,89 +7,186 @@ from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-# Correspondance : ce que l'utilisateur tape sur un clavier AZERTY
-# vs la frappe QWERTY qu'il faut envoyer a ydotool pour obtenir le bon caractere.
-AZERTY_TO_QWERTY = {
-    "a": "q",
-    "z": "w",
-    "e": "e",
-    "r": "r",
-    "t": "t",
-    "y": "y",
-    "u": "u",
-    "i": "i",
-    "o": "o",
-    "p": "p",
-    "q": "a",
-    "s": "s",
-    "d": "d",
-    "f": "f",
-    "g": "g",
-    "h": "h",
-    "j": "j",
-    "k": "k",
-    "l": "l",
-    "m": ";",
-    "w": "z",
-    "x": "x",
-    "c": "c",
-    "v": "v",
-    "b": "b",
-    "n": "n",
-    "A": "Q",
-    "Z": "W",
-    "E": "E",
-    "R": "R",
-    "T": "T",
-    "Y": "Y",
-    "U": "U",
-    "I": "I",
-    "O": "O",
-    "P": "P",
-    "Q": "A",
-    "S": "S",
-    "D": "D",
-    "F": "F",
-    "G": "G",
-    "H": "H",
-    "J": "J",
-    "K": "K",
-    "L": "L",
-    "M": ":",
-    "W": "Z",
-    "X": "X",
-    "C": "C",
-    "V": "V",
-    "B": "B",
-    "N": "N",
-    "&": "1",
-    "é": "2",
-    '"': "3",
-    "'": "4",
-    "(": "5",
-    "-": "6",
-    "è": "7",
-    "_": "8",
-    "ç": "9",
-    "à": "0",
-    ")": "-",
-    "=": "=",
-    ",": "m",
-    ";": ",",
-    ":": ".",
-    "!": "/",
-    "?": "M",
-    ".": ">",
-    "/": "!",
-    " ": " ",
+MOD_SHIFT = 42
+MOD_ALTGR = 100
+
+# Format : caractere_azerty -> (keycode_evdev, [modificateurs])
+AZERTY_KEYMAP = {
+    " ": (57, []),
+    # Minuscules AZERTY
+    "a": (16, []),
+    "z": (17, []),
+    "e": (18, []),
+    "r": (19, []),
+    "t": (20, []),
+    "y": (21, []),
+    "u": (22, []),
+    "i": (23, []),
+    "o": (24, []),
+    "p": (25, []),
+    "q": (30, []),
+    "s": (31, []),
+    "d": (32, []),
+    "f": (33, []),
+    "g": (34, []),
+    "h": (35, []),
+    "j": (36, []),
+    "k": (37, []),
+    "l": (38, []),
+    "m": (39, []),
+    "w": (44, []),
+    "x": (45, []),
+    "c": (46, []),
+    "v": (47, []),
+    "b": (48, []),
+    "n": (49, []),
+    # Majuscules AZERTY
+    "A": (16, [MOD_SHIFT]),
+    "Z": (17, [MOD_SHIFT]),
+    "E": (18, [MOD_SHIFT]),
+    "R": (19, [MOD_SHIFT]),
+    "T": (20, [MOD_SHIFT]),
+    "Y": (21, [MOD_SHIFT]),
+    "U": (22, [MOD_SHIFT]),
+    "I": (23, [MOD_SHIFT]),
+    "O": (24, [MOD_SHIFT]),
+    "P": (25, [MOD_SHIFT]),
+    "Q": (30, [MOD_SHIFT]),
+    "S": (31, [MOD_SHIFT]),
+    "D": (32, [MOD_SHIFT]),
+    "F": (33, [MOD_SHIFT]),
+    "G": (34, [MOD_SHIFT]),
+    "H": (35, [MOD_SHIFT]),
+    "J": (36, [MOD_SHIFT]),
+    "K": (37, [MOD_SHIFT]),
+    "L": (38, [MOD_SHIFT]),
+    "M": (39, [MOD_SHIFT]),
+    "W": (44, [MOD_SHIFT]),
+    "X": (45, [MOD_SHIFT]),
+    "C": (46, [MOD_SHIFT]),
+    "V": (47, [MOD_SHIFT]),
+    "B": (48, [MOD_SHIFT]),
+    "N": (49, [MOD_SHIFT]),
+    # Chiffres directs (Shift + rangee du haut)
+    "1": (2, [MOD_SHIFT]),
+    "2": (3, [MOD_SHIFT]),
+    "3": (4, [MOD_SHIFT]),
+    "4": (5, [MOD_SHIFT]),
+    "5": (6, [MOD_SHIFT]),
+    "6": (7, [MOD_SHIFT]),
+    "7": (8, [MOD_SHIFT]),
+    "8": (9, [MOD_SHIFT]),
+    "9": (10, [MOD_SHIFT]),
+    "0": (11, [MOD_SHIFT]),
+    # Symboles de la rangee du haut
+    "&": (2, []),
+    "é": (3, []),
+    '"': (4, []),
+    "'": (5, []),
+    "(": (6, []),
+    "-": (7, []),
+    "è": (8, []),
+    "_": (9, []),
+    "ç": (10, []),
+    "à": (11, []),
+    ")": (12, []),
+    "=": (13, []),
+    "+": (13, [MOD_SHIFT]),
+    "°": (12, [MOD_SHIFT]),
+    # Combinaisons AltGr courantes sur AZERTY
+    "~": (3, [MOD_ALTGR]),
+    "#": (4, [MOD_ALTGR]),
+    "{": (5, [MOD_ALTGR]),
+    "[": (6, [MOD_ALTGR]),
+    "|": (7, [MOD_ALTGR]),
+    "`": (8, [MOD_ALTGR]),
+    "\\": (9, [MOD_ALTGR]),
+    "^": (10, [MOD_ALTGR]),
+    "@": (11, [MOD_ALTGR]),
+    "]": (12, [MOD_ALTGR]),
+    "}": (13, [MOD_ALTGR]),
+    "€": (18, [MOD_ALTGR]),
+    "¤": (27, [MOD_ALTGR]),
+    # Ponctuation et autres symboles
+    ",": (50, []),
+    "?": (50, [MOD_SHIFT]),
+    ";": (51, []),
+    ".": (51, [MOD_SHIFT]),
+    ":": (52, []),
+    "/": (52, [MOD_SHIFT]),
+    "!": (53, []),
+    "§": (53, [MOD_SHIFT]),
+    "<": (86, []),
+    ">": (86, [MOD_SHIFT]),
+    "$": (27, []),
+    "£": (27, [MOD_SHIFT]),
+    "*": (43, []),
+    "µ": (43, [MOD_SHIFT]),
+    "ù": (40, []),
+    "%": (40, [MOD_SHIFT]),
+}
+
+DEAD_CIRCUMFLEX_MODS = []
+DEAD_CIRCUMFLEX_KC = 26
+DEAD_DIAERESIS_MODS = [MOD_SHIFT]
+DEAD_DIAERESIS_KC = 26
+
+# Format : caractere_accentue -> ((mods_morte, kc_morte), (mods_lettre, kc_lettre))
+DEAD_ACCENT_MAP = {
+    "â": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([], 16)),
+    "ê": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([], 18)),
+    "î": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([], 23)),
+    "ô": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([], 24)),
+    "û": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([], 22)),
+    "Â": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([MOD_SHIFT], 16)),
+    "Ê": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([MOD_SHIFT], 18)),
+    "Î": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([MOD_SHIFT], 23)),
+    "Ô": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([MOD_SHIFT], 24)),
+    "Û": ((DEAD_CIRCUMFLEX_MODS, DEAD_CIRCUMFLEX_KC), ([MOD_SHIFT], 22)),
+    "ä": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 16)),
+    "ë": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 18)),
+    "ï": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 23)),
+    "ö": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 24)),
+    "ü": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 22)),
+    "ÿ": ((DEAD_DIAERESIS_MODS, DEAD_DIAERESIS_KC), ([], 21)),
 }
 
 
-def convert_azerty_to_qwerty_keys(text):
-    out = []
+def _emit_key_tap(tokens, kc, mods):
+    for m in mods:
+        tokens.append(f"{m}:1")
+    tokens.append(f"{kc}:1")
+    tokens.append(f"{kc}:0")
+    for m in reversed(mods):
+        tokens.append(f"{m}:0")
+
+
+def build_ydotool_key_args(text):
+    tokens = []
     for ch in text:
-        out.append(AZERTY_TO_QWERTY.get(ch, ch))
-    return "".join(out)
+        if ch in DEAD_ACCENT_MAP:
+            dead_pair, letter_pair = DEAD_ACCENT_MAP[ch]
+            _emit_key_tap(tokens, dead_pair[1], dead_pair[0])
+            _emit_key_tap(tokens, letter_pair[1], letter_pair[0])
+        elif ch in AZERTY_KEYMAP:
+            kc, mods = AZERTY_KEYMAP[ch]
+            _emit_key_tap(tokens, kc, mods)
+    return tokens
+
+
+def send_azerty_text(text):
+    if not text:
+        return jsonify({"ok": True})
+    tokens = build_ydotool_key_args(text)
+    if not tokens:
+        return jsonify({"ok": False, "error": "unsupported_characters"}), 400
+    batch_size = 60
+    for i in range(0, len(tokens), batch_size):
+        chunk = tokens[i : i + batch_size]
+        res = run_tool(["ydotool", "key"] + chunk)
+        if isinstance(res, tuple) and res[1] != 200:
+            return res
+    return jsonify({"ok": True})
 
 
 # --- Monitoring systeme ---
@@ -837,10 +934,7 @@ def type_text():
     if not shutil.which("ydotool"):
         return jsonify({"ok": False, "error": "ydotool_not_found"}), 500
     text = request.args.get("text", "")
-    if not text:
-        return jsonify({"ok": True})
-    mapped_text = convert_azerty_to_qwerty_keys(text)
-    return run_tool(["ydotool", "type", mapped_text])
+    return send_azerty_text(text)
 
 
 @app.route("/key")
