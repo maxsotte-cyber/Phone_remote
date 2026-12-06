@@ -218,9 +218,10 @@ COMBO_PRESETS = {
     "ctrl_v": ([MOD_CTRL_L], 47),       # Ctrl + V
     "ctrl_x": ([MOD_CTRL_L], 45),       # Ctrl + X
     "ctrl_z": ([MOD_CTRL_L], 44),       # Ctrl + Z
-    "ctrl_a": ([MOD_CTRL_L], 30),       # Ctrl + A
+    "ctrl_a": ([MOD_CTRL_L], 16),       # Ctrl + A (keycode 16 = 'a' en AZERTY)
     "ctrl_t": ([MOD_CTRL_L], 20),       # Ctrl + T
     "ctrl_w": ([MOD_CTRL_L], 17),       # Ctrl + W
+    "ctrl_back": ([MOD_CTRL_L], 14),    # Ctrl + Backspace (effacer mot)
     "alt_tab": ([MOD_ALT_L], 15),       # Alt + Tab
     "alt_f4": ([MOD_ALT_L], 62),        # Alt + F4
 }
@@ -231,13 +232,9 @@ def send_single_key_code(code):
 
 
 def send_combo_keys(mods, code):
-    tokens = []
-    for m in mods:
-        tokens.append(f"{m}:1")
-    tokens.append(f"{code}:1")
-    tokens.append(f"{code}:0")
-    for m in reversed(mods):
-        tokens.append(f"{m}:0")
+    tokens = [f"{m}:1" for m in mods]
+    tokens.extend([f"{code}:1", f"{code}:0"])
+    tokens.extend([f"{m}:0" for m in reversed(mods)])
     return run_tool(["ydotool", "key"] + tokens)
 
 
@@ -702,6 +699,10 @@ HTML_PAGE = """<!DOCTYPE html>
         <td><button onclick="sendKey('space')">Espace</button></td>
         <td><button onclick="sendKey('backspace')">Retour</button></td>
         <td><button onclick="sendKey('enter')">Entree</button></td>
+      </tr>
+      <tr>
+        <td><button class="danger" onclick="sendKey('delete')">Suppr</button></td>
+        <td colspan="2"><button class="danger" onclick="sendKey('ctrl_back')">Eff. Mot</button></td>
       </tr>
     </table>
     <div class="acc-wrap">
